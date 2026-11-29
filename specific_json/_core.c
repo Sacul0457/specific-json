@@ -76,7 +76,7 @@ typedef struct {
         const unsigned char c = (unsigned char)state->pos[(i)];     \
         if (c == '"') {                                             \
             state->pos += (i);                                      \
-            goto no_escaped;                                        \
+            goto done;                                              \
         }                                                           \
         else if (c > 0x7F) {                                        \
             const char *next = validate_nonascii(                   \
@@ -397,7 +397,7 @@ get_escape_byte(DecoderState *state, char *bytes, size_t *bytes_size, size_t *ch
 
 
 
-#define JSON_STR_INITIAL_CAPACITY 8
+#define JSON_STR_INITIAL_CAPACITY 16
 
 static inline JsonStr *
 json_str_init()
@@ -434,32 +434,13 @@ json_str_resize(JsonStr *string_obj, const size_t new_capacity)
 }
 
 
-
-static inline bool
-json_str_append(JsonStr *string_obj, const unsigned char byte)
-{
-    if (string_obj == NULL) {
-        return false;
-    }
-
-    if (string_obj->size == string_obj->capacity) {
-        if (!json_str_resize(string_obj, string_obj->capacity * 2)) {
-            return false;
-        }
-    }
-
-    string_obj->string[string_obj->size] = byte;
-    string_obj->size++;
-    return true;
-}
-
 static inline bool
 json_str_extend_from(JsonStr *string_obj, const char *buffer, const size_t size)
 {
 
     const size_t min_capacity = string_obj->size + size;
     if (min_capacity > string_obj->capacity) {
-        if (!json_str_resize(string_obj, min_capacity)) {
+        if (!json_str_resize(string_obj, min_capacity * 2)) {
             return false;
         }
     }
@@ -487,7 +468,6 @@ json_str_destroy(JsonStr *string_obj)
     PyMem_Free(string_obj->string);
     PyMem_Free(string_obj);
 }
-
 
 
 
@@ -656,7 +636,7 @@ restart_scan:
     PyErr_SetString(PyExc_ValueError, "String is not closed");
     return false;
 
-no_escaped:
+done:
     state->pos++; // skip closing quote
     return true;
 
@@ -907,7 +887,7 @@ restart_scan:
         PyErr_SetString(PyExc_ValueError, "String is not closed");
         return NULL;
 
-no_escaped:
+done:
         const size_t length = state->pos - start;
         state->pos++; // skip closing quote
 

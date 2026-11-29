@@ -31,40 +31,39 @@ Checked/Tested against the [JSONTestSuite](https://github.com/nst/JSONTestSuite)
 
 `canada.json` Fixture (Float Heavy)
 
-| Decoder              | decode (ms) |  vs.      |
-|----------------------|:-----------:|:---------:|
-| orjson               | 5.813       | 1.00x     |
-| msgspec              | 6.314       | 1.09x     |
-| specific-json        | 21.018      | 3.62x     |
-| json                 | 29.869      | 5.14x     |
+| Decoder       | decode (ms) | vs.   |
+|---------------|------------:|------:|
+| orjson        | 5.808       | 1.00x |
+| msgspec       | 6.418       | 1.10x |
+| specific-json | 21.312      | 3.67x |
+| json          | 30.811      | 5.30x |
 
 `citm_catalog.json` Fixture (Object, Nested Structures, key & integer parsing)
 
-| Decoder              | decode (ms) |  vs.      |
-|----------------------|:-----------:|:---------:|
-| orjson               | 2.375       | 1.00x     |
-| specific-json        | 2.722       | 1.15x     |
-| msgspec              | 2.731       | 1.15x     |
-| json                 | 6.786       | 2.86x     |
+| Decoder       | decode (ms) | vs.   |
+|---------------|------------:|------:|
+| orjson        | 2.393       | 1.00x |
+| specific-json | 2.641       | 1.10x |
+| msgspec       | 2.735       | 1.14x |
+| json          | 6.843       | 2.86x |
 
 `github.json` Fixture (General API response)
 
-| Decoder              | decode (ms) |  vs.      |
-|----------------------|:-----------:|:---------:|
-| msgspec              | 0.088       | 1.00x     |
-| orjson               | 0.113       | 1.28x     |
-| specific-json        | 0.129       | 1.47x     |
-| json                 | 0.163       | 1.85x     |
+| Decoder       | decode (ms) | vs.   |
+|---------------|------------:|------:|
+| msgspec       | 0.089       | 1.00x |
+| orjson        | 0.111       | 1.25x |
+| specific-json | 0.120       | 1.35x |
+| json          | 0.164       | 1.84x |
 
 `twitter.json` Fixture (String & Unicode heavy)
 
-| Decoder              | decode (ms) |  vs.      |
-|----------------------|:-----------:|:---------:|
-| orjson               | 1.000       | 1.00x     |
-| msgspec              | 1.245       | 1.25x     |
-| specific-json        | 1.717       | 1.72x     |
-| json                 | 3.509       | 3.51x     |
-
+| Decoder       | decode (ms) | vs.   |
+|---------------|------------:|------:|
+| orjson        | 1.017       | 1.00x |
+| msgspec       | 1.296       | 1.27x |
+| specific-json | 1.680       | 1.65x |
+| json          | 3.535       | 3.48x |
 
 Do take these benchmarks with a pinch of salt, these are results on my machine (Windows) and they have been modified to fit in one file for convenience.
 A more reliable benchmark will be used and uploaded in the future hopefully.
