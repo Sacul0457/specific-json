@@ -4,6 +4,9 @@ A python JSON serialisation library implemented as a C extension.
 - **Memory:** Initial benchmarks show memory usage close or sometimes less than `msgspec`.
 
 See more at [Benchmarks](#Benchmarks).
+
+Checked/Tested against the [JSONTestSuite](https://github.com/nst/JSONTestSuite)!
+
 > [!IMPORTANT]
 > This project is under development and not meant to be used in prod. (if ever haha)
 
@@ -17,24 +20,51 @@ See more at [Benchmarks](#Benchmarks).
 ### [Msgspec Benchmarks](https://github.com/msgspec/msgspec/blob/main/benchmarks/bench_large_json.py)
 | Decoder              | decode (μs) |  vs.      |
 |----------------------|:-----------:|:---------:|
-| msgspec structs      | 332.3       | 1.00x     |
-| msgspec              | 433.9       | 1.31x     |
-| specific-json        | 436.7       | 1.31x     |
-| orjson               | 528.5       | 1.59x     |
-| json                 | 817.4       | 2.46x     |
+| msgspec structs      | 328.80      | 1.00x     |
+| msgspec              | 436.37      | 1.33x     |
+| specific-json        | 493.34      | 1.50x     |
+| orjson               | 520.14      | 1.58x     |
+| json                 | 795.31      | 2.42x     |
 
-### Orjson Benchmarks (`citm_catalog.json` Fixture)
+
+### Orjson Benchmarks 
+
+`canada.json` Fixture (Float Heavy)
+
 | Decoder              | decode (ms) |  vs.      |
 |----------------------|:-----------:|:---------:|
-| orjson               | 2.376       | 1.00x     |
-| specific-json        | 2.550       | 1.07x     |
-| msgspec              | 2.718       | 1.14x     |
-| json                 | 6.795       | 2.86x     |
+| orjson               | 5.813       | 1.00x     |
+| msgspec              | 6.314       | 1.09x     |
+| specific-json        | 21.018      | 3.62x     |
+| json                 | 29.869      | 5.14x     |
 
-> [!IMPORTANT]
-> Regarding the orjson benchmarks, since `specific-json` cannot handle escaped characters yet, the data for all libs had no escaped chars. 
-> 
-> BUT, only one string had escaped characters, so overall performance should not be heavily affected.
+`citm_catalog.json` Fixture (Object, Nested Structures, key & integer parsing)
+
+| Decoder              | decode (ms) |  vs.      |
+|----------------------|:-----------:|:---------:|
+| orjson               | 2.375       | 1.00x     |
+| specific-json        | 2.722       | 1.15x     |
+| msgspec              | 2.731       | 1.15x     |
+| json                 | 6.786       | 2.86x     |
+
+`github.json` Fixture (General API response)
+
+| Decoder              | decode (ms) |  vs.      |
+|----------------------|:-----------:|:---------:|
+| msgspec              | 0.088       | 1.00x     |
+| orjson               | 0.113       | 1.28x     |
+| specific-json        | 0.129       | 1.47x     |
+| json                 | 0.163       | 1.85x     |
+
+`twitter.json` Fixture (String & Unicode heavy)
+
+| Decoder              | decode (ms) |  vs.      |
+|----------------------|:-----------:|:---------:|
+| orjson               | 1.000       | 1.00x     |
+| msgspec              | 1.245       | 1.25x     |
+| specific-json        | 1.717       | 1.72x     |
+| json                 | 3.509       | 3.51x     |
+
 
 Do take these benchmarks with a pinch of salt, these are results on my machine (Windows) and they have been modified to fit in one file for convenience.
 A more reliable benchmark will be used and uploaded in the future hopefully.

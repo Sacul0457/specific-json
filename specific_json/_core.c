@@ -37,9 +37,16 @@ typedef struct {
 } JsonPath;
 
 typedef struct {
+    char *string;
+    size_t size;
+    size_t capacity;
+} JsonStr; // not null terminated
+
+typedef struct {
     const char *pos;
     const char *end;
     JsonPath *path; // may or may not be NULL
+    JsonStr *string_buffer;
 } DecoderState;
 
 
@@ -50,14 +57,14 @@ typedef struct {
         const unsigned char c = (unsigned char)state->pos[(i)];     \
         if (c == '"') {                                             \
             state->pos += (i);                                      \
-            goto no_escaped;                                        \
+            goto done;                                              \
         }                                                           \
         else if (c > 0x7F) {                                        \
             is_ascii = false;                                       \
         }                                                           \
         else if (c == '\\') {                                       \
             state->pos += (i);                                      \
-            goto escaped;                                           \
+            HANDLE_ESCAPE();                                        \
         }                                                           \
         else if (c < 0x20) {                                        \
             goto invalid_ctrl_char;                                 \
@@ -91,16 +98,38 @@ typedef struct {
     } while (0);
 
 
+#define HANDLE_ESCAPE()             \
+    do {                            \
+        size_t char_count = 0;      \
+        size_t bytes_size = 0;      \
+        char bytes[12];             \
+        if (!get_escape_byte(state, bytes, &bytes_size, &char_count, &is_ascii)) {      \
+            return NULL;            \
+        }                           \
+        const size_t copy_size = state->pos - last_escaped_ptr - char_count;            \
+        if (!json_str_extend_from(state->string_buffer, last_escaped_ptr, copy_size)) { \
+            return NULL;            \
+        }                           \
+        if (!json_str_extend_from(state->string_buffer, bytes, bytes_size)) {           \
+            return NULL;            \
+        }                           \
+        last_escaped_ptr = state->pos;                                                  \
+        goto restart_scan;          \
+    } while (0)
+
+
+
 // disclaimer: The core of this function was mostly written by ChatGPT - Just look at it...
 static inline const char *
-validate_nonascii(const char *s, const char *end)
+validate_nonascii(const char *p, const char *end)
 {
-    while (s < end) {
-        unsigned char c = *s++;
+    while (p < end) {
+        unsigned char c = *p;
+        p++;
 
         if (c < 0x80) {
             // return when we encounter ASCII
-            return s - 1;
+            return p - 1;
         }
 
         uint32_t cp;
@@ -126,18 +155,18 @@ validate_nonascii(const char *s, const char *end)
             return NULL;
         }
 
-        if ((size_t)(end - s) < n) {
+        if ((size_t)(end - p) < n) {
             return NULL;
         }
 
         while (n--) {
-            c = *s++;
-
+            c = *p;
             if ((c & 0xC0) != 0x80) {
                 return NULL;
             }
 
             cp = (cp << 6) | (c & 0x3F);
+            p++;
         }
 
         if (cp < min || cp > 0x10FFFF ||
@@ -145,97 +174,321 @@ validate_nonascii(const char *s, const char *end)
             return NULL;
         }
     }
-    return s;
+    return p;
 }
 
 
 static inline bool
-get_jsonpath_from_args(JsonPath *path, PyObject *const *args, const Py_ssize_t nattrs)
+validate_escape(const unsigned char **string_ptr, const unsigned char *end)
 {
-    assert(nattrs > 0 && path != NULL && args != NULL);
+    assert(string_ptr != NULL && *string_ptr != NULL);
 
-    PathToken *tokens = PyMem_RawMalloc(sizeof(PathToken) * nattrs);
-    if (tokens == NULL) {
-        PyErr_NoMemory();
+    if (*string_ptr >= end) {
         return false;
     }
 
+    (*string_ptr)++; // skip '\'
+    const unsigned char c = **string_ptr;
 
-    Py_ssize_t i;
-    for (i = 0; i < nattrs; i++) {
-        PyObject *arg = args[i + 1];
-        PathToken *token = &tokens[i];
-        if (PyUnicode_Check(arg)) {
-            token->tp = JS_TOKEN_KEY;
-            token->key.data = NULL; // initalise
+    switch (c) {
+        case '"':
+        case '\\':
+        case '/':
+        case 'b':
+        case 'f':
+        case 'n':
+        case 'r':
+        case 't':
+            (*string_ptr)++;
+            return true;
 
-            Py_ssize_t length;
-            const char *data = PyUnicode_AsUTF8AndSize(arg, &length);
-            if (data == NULL) {
-                goto error;
+        case 'u':
+            const int offset = 4;
+            if (end - *string_ptr < offset) {
+                return false;
             }
 
-            char *buffer = PyMem_RawMalloc(length);
-            if (buffer == NULL) {
-                goto error;
+            for (int i = 0; i < offset; i++) {
+                unsigned char x = (*string_ptr)[i];
+
+                if (!((x >= '0' && x <= '9') ||
+                      (x >= 'a' && x <= 'f') ||
+                      (x >= 'A' && x <= 'F'))) {
+                    return false;
+                }
             }
-            memcpy(buffer, data, length);
-            token->key.data = buffer;
-            token->key.length = length;
-        }
-        else if (PyLong_Check(arg)){
-            token->tp = JS_TOKEN_INDEX;
-            const Py_ssize_t index = PyLong_AsSsize_t(arg);
-            if (PyErr_Occurred()) {
-                goto error;
-            }
-            token->index = index;
-        }
-        else {
-            PyErr_Format(PyExc_ValueError, "Excpected an int (index) or str (key), got %.200s instead", Py_TYPE(arg)->tp_name);
-            goto error;
-        }
-    }
 
-    path->tokens = tokens;
-    path->curr_index = 0;
-    path->size = nattrs;
-    return true;
+            (*string_ptr) += offset;
+            return true;
 
-error:
-    for (Py_ssize_t j = 0; j < i; j++) {
-        PathToken *token = &tokens[j];
-        if (token->tp == JS_TOKEN_KEY && token->key.data != NULL) {
-            PyMem_RawFree(token->key.data);
-        }
+        default:
+            return false;
     }
-    PyMem_RawFree(tokens);
-
-    if (!PyErr_Occurred()) {
-        // avoid supressing ValueError
-        PyErr_NoMemory();
-    }
-    return false;
 }
 
-static inline void
-destroy_json_path(JsonPath *path)
+// bytes is the output buffer
+// bytes_size is the size of output buffer
+// char_count is the number of bytes/chars the escape is in the input buffer
+// is_ascii by default is 'true', set to 'false' where applicable.
+static inline bool
+get_escape_byte(DecoderState *state, char *bytes, size_t *bytes_size, size_t *char_count, bool *is_ascii)
 {
-    if (path == NULL) {
+    assert(state != NULL && bytes != NULL && bytes_size != NULL && char_count != NULL);
+    if (state->pos >= state->end) {
+        return false;
+    }
+
+    state->pos++; // skip '\'
+    const unsigned char c = *state->pos;
+
+    // non unicode will have these values
+    *char_count = 2;
+    *bytes_size = 1;
+
+    switch (c) {
+        case '"':
+            bytes[0] = '"';
+            break;
+        case '\\':
+            bytes[0] = '\\';
+            break;
+        case '/':
+            bytes[0] = '/';
+            break;
+        case 'b':
+            bytes[0] = '\b';
+            break;
+        case 'f':
+            bytes[0] = '\f';
+            break;
+        case 'n':
+            bytes[0] = '\n';
+            break;
+        case 'r':
+            bytes[0] = '\r';
+            break;
+        case 't':
+            bytes[0] = '\t';
+            break;
+        
+        // unicode handling :(
+        // core logic mostly done by GPT cuz unicode suckss
+        case 'u': {
+            if (state->end - state->pos < 4) {
+                PyErr_Format(PyExc_ValueError, "Invalid escape sequence: %c", *state->pos);
+                return false;
+            }
+
+            uint32_t cp = 0;
+
+            // Parse the four hexadecimal digits.
+            for (int i = 0; i < 4; i++) {
+
+                char c = *++state->pos;
+
+                cp <<= 4;
+
+                if (c >= '0' && c <= '9') {
+                    cp |= c - '0';
+                }
+                else if (c >= 'a' && c <= 'f') {
+                    cp |= c - 'a' + 10;
+                }
+                else if (c >= 'A' && c <= 'F') {
+                    cp |= c - 'A' + 10;
+                }
+                else {
+                    PyErr_Format(PyExc_ValueError, "Invalid escape sequence: %c", *state->pos);
+                    return false;
+                }
+            }
+
+            // Handle UTF-16 surrogate pairs.
+            if (cp >= 0xD800 && cp <= 0xDBFF) {
+                // Expect another \uXXXX escape.
+                if (state->pos[1] != '\\' || state->pos[2] != 'u') {
+                    PyErr_Format(PyExc_ValueError, "Invalid surrogate pair: %c", *state->pos);
+                    return false;
+                }
+
+                state->pos += 2;
+
+                uint32_t low = 0;
+
+                for (int i = 0; i < 4; i++) {
+                    char c = *++state->pos;
+
+                    low <<= 4;
+
+                    if (c >= '0' && c <= '9') {
+                        low |= c - '0';
+                    }
+                    else if (c >= 'a' && c <= 'f') {
+                        low |= c - 'a' + 10;
+                    }
+                    else if (c >= 'A' && c <= 'F') {
+                        low |= c - 'A' + 10;
+                    }
+                    else {
+                        PyErr_Format(PyExc_ValueError, "Invalid escape sequence: %c", *state->pos);
+                        return false;
+                    }
+                }
+
+                if (low < 0xDC00 || low > 0xDFFF) {
+                    PyErr_Format(PyExc_ValueError, "Invalid surrogate pair: %c", *state->pos);
+                    return false;
+                }
+
+                cp = 0x10000
+                + ((cp - 0xD800) << 10)
+                + (low - 0xDC00);
+
+                *char_count = 12; // two unicodes
+            }
+            else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+                    PyErr_Format(PyExc_ValueError, "Unpaired low surrogate pair: %c", *state->pos);
+                    return false;
+            }
+            else {
+                *char_count = 6;
+            }
+
+            // Encode the code point as UTF-8.
+            if (cp <= 0x7F) {
+                // ascii
+                *bytes++ = (char)cp;
+                *bytes_size = 1;
+                break;
+            }
+            
+            // non ascii
+            *is_ascii = false;
+            if (cp <= 0x7FF) {
+                *bytes++ = (char)(0xC0 | (cp >> 6));
+                *bytes++ = (char)(0x80 | (cp & 0x3F));
+                *bytes_size = 2;
+            }
+            else if (cp <= 0xFFFF) {
+                *bytes++ = (char)(0xE0 | (cp >> 12));
+                *bytes++ = (char)(0x80 | ((cp >> 6) & 0x3F));
+                *bytes++ = (char)(0x80 | (cp & 0x3F));
+                *bytes_size = 3;
+            }
+            else {
+                *bytes++ = (char)(0xF0 | (cp >> 18));
+                *bytes++ = (char)(0x80 | ((cp >> 12) & 0x3F));
+                *bytes++ = (char)(0x80 | ((cp >> 6) & 0x3F));
+                *bytes++ = (char)(0x80 | (cp & 0x3F));
+                *bytes_size = 4;
+            }
+
+            break;
+        }
+
+        default:
+            PyErr_Format(PyExc_ValueError, "Encountered an invalid escape character: %c", *state->pos);
+            return false;
+    }
+
+    state->pos++;
+    return true;
+}
+
+
+
+#define JSON_STR_INITIAL_CAPACITY 8
+
+static inline JsonStr *
+json_str_init()
+{
+    JsonStr *string_obj = PyMem_Malloc(sizeof(JsonStr));
+    if (string_obj == NULL) {
+        return NULL;
+    }
+
+    char *raw_string = PyMem_Malloc(JSON_STR_INITIAL_CAPACITY);
+    if (raw_string == NULL) {
+        PyMem_Free(string_obj);
+        return NULL;
+    }
+
+    string_obj->string = raw_string;
+    string_obj->capacity = JSON_STR_INITIAL_CAPACITY;
+    string_obj->size = 0;
+    return string_obj;
+
+}
+
+static inline bool
+json_str_resize(JsonStr *string_obj, const size_t new_capacity)
+{
+    char *new_raw_string = PyMem_Realloc(string_obj->string, new_capacity);
+    if (new_raw_string == NULL) {
+        return false;
+    }
+
+    string_obj->string = new_raw_string;
+    string_obj->capacity = new_capacity;
+    return true;
+}
+
+
+
+static inline bool
+json_str_append(JsonStr *string_obj, const unsigned char byte)
+{
+    if (string_obj == NULL) {
+        return false;
+    }
+
+    if (string_obj->size == string_obj->capacity) {
+        if (!json_str_resize(string_obj, string_obj->capacity * 2)) {
+            return false;
+        }
+    }
+
+    string_obj->string[string_obj->size] = byte;
+    string_obj->size++;
+    return true;
+}
+
+static inline bool
+json_str_extend_from(JsonStr *string_obj, const char *buffer, const size_t size)
+{
+
+    const size_t min_capacity = string_obj->size + size;
+    if (min_capacity > string_obj->capacity) {
+        if (!json_str_resize(string_obj, min_capacity)) {
+            return false;
+        }
+    }
+
+    if (size == 1) {
+        string_obj->string[string_obj->size] = *buffer;
+    }
+    else {
+        memcpy(string_obj->string + string_obj->size, buffer, size);
+    }
+
+    string_obj->size = min_capacity;
+    return true;
+}
+
+
+
+static inline void
+json_str_destroy(JsonStr *string_obj)
+{
+    if (string_obj == NULL) {
         return;
     }
 
-    for (size_t i = 0; i < path->size; i++) {
-        PathToken *token = &path->tokens[i];
-        if (token == NULL) {
-            continue;
-        }
-        if (token->tp == JS_TOKEN_KEY) {
-            PyMem_RawFree(token->key.data);
-        }
-    }
-    PyMem_RawFree(path->tokens);
+    PyMem_Free(string_obj->string);
+    PyMem_Free(string_obj);
 }
+
+
 
 
 #define KEY_MAX_LENGTH 32
@@ -408,8 +661,11 @@ no_escaped:
     return true;
 
 escaped:
-    PyErr_Format(PyExc_ValueError, "Encountered an escape character: %.200s", state->pos);
-    return false;
+    if (!validate_escape((const unsigned char **)&state->pos, (const unsigned char *)state->end)) {
+        PyErr_Format(PyExc_ValueError, "Encountered an invlalid escape character: %.200s", state->pos);
+        return false;
+    }
+    goto restart_scan;
 
 invalid_ctrl_char:
     PyErr_SetString(PyExc_ValueError, "Invalid control character in string");
@@ -687,9 +943,11 @@ no_escaped:
     }
 
 escaped:
-    *err = false;
-    PyErr_Format(PyExc_ValueError, "Encountered an escape character: %.200s", state->pos);
-    return NULL;
+    if (!validate_escape((const unsigned char **)&state->pos, (const unsigned char *)state->end)) {
+        PyErr_Format(PyExc_ValueError, "Encountered an invlalid escape character: %.200s", state->pos);
+        return NULL;
+    }
+    goto restart_scan;
 
 key_error:
     *err = false;
@@ -782,16 +1040,41 @@ index_error:
 }
 
 
+static inline const char *
+string_get_start_and_length(DecoderState *state, const char *string_start, const char *last_escaped_ptr, size_t *length)
+{
+    assert(state != NULL && string_start != NULL && length != NULL);
+    if (state->string_buffer->size == 0) {
+        *length = state->pos - string_start;
+        return string_start;
+    }
+    else {
+        const size_t copy_size = state->pos - last_escaped_ptr;
+        if (copy_size > 0) {
+            if (!json_str_extend_from(state->string_buffer, last_escaped_ptr, copy_size)) {
+                return NULL;
+            }
+        }
+
+        *length = state->string_buffer->size;
+        return state->string_buffer->string;
+    }
+}
+
+
 // uses the cache
 static inline PyObject *
 parse_string_key(DecoderState *state)
 {
-    assert(state);
+    assert(state != NULL);
 
     state->pos++;  // Skip opening quote.
     const char *start = state->pos;
+    const char *last_escaped_ptr = start;
     bool is_ascii = true;
 
+
+restart_scan:
     while (state->end - state->pos >= 8) {
         REPEAT8(CHECK_ASCII_BYTE);
         state->pos += 8;
@@ -806,18 +1089,22 @@ parse_string_key(DecoderState *state)
     PyErr_SetString(PyExc_ValueError, "String is not closed");
     return NULL;
 
-no_escaped:
-    PyObject *ret = keycache_insert(start, state->pos - start, is_ascii);
+done:
+    size_t length = 0;
+    start = string_get_start_and_length(state, start, last_escaped_ptr, &length);
+    if (start == NULL) {
+        return NULL;
+    }
+
+    PyObject *ret = keycache_insert(start, length, is_ascii);
     if (ret == NULL) {
         return NULL;
     }
 
     state->pos++;
-    return ret;
 
-escaped:
-    PyErr_Format(PyExc_ValueError, "Encountered an escape character: %.200s", state->pos);
-    return NULL;
+    state->string_buffer->size = 0; // reset size but do not reset the string and capacity, so that it can be reused.
+    return ret;
 
 invalid_ctrl_char:
     PyErr_SetString(PyExc_ValueError, "Invalid control character in string");
@@ -831,8 +1118,11 @@ parse_string_value(DecoderState *state)
 
     state->pos++;  // Skip opening quote.
     const char *start = state->pos;
+    const char *last_escaped_ptr = start;
+
     bool is_ascii = true;
 
+restart_scan:
     while (state->end - state->pos >= 8) {
         REPEAT8(CHECK_ASCII_BYTE);
         state->pos += 8;
@@ -847,18 +1137,21 @@ parse_string_value(DecoderState *state)
     PyErr_SetString(PyExc_ValueError, "String is not closed");
     return NULL;
 
-no_escaped:
-    Py_ssize_t length = state->pos - start;
-    PyObject *ret = Unc_object_from_ascii_nonascii_nonescape_string(start, length, is_ascii);
+done:
+    size_t length = 0;
+    start = string_get_start_and_length(state, start, last_escaped_ptr, &length);
+    if (start == NULL) {
+        return NULL;
+    }
+
+    PyObject *ret  = Unc_object_from_ascii_nonascii_nonescape_string(start, length, is_ascii);
     if (ret == NULL) {
         return NULL;
     }
     state->pos++;
-    return ret;
 
-escaped:
-    PyErr_Format(PyExc_ValueError, "Encountered an escape character: %.200s", state->pos);
-    return NULL;
+    state->string_buffer->size = 0; // reset size but do not reset the string and capacity, so that it can be reused.
+    return ret;
 
 invalid_ctrl_char:
     PyErr_SetString(PyExc_ValueError, "Invalid control character in string");
@@ -1172,7 +1465,6 @@ parse_dict(DecoderState *state)
             goto error;
         }
 
-
         if (c == '"') {
             key = parse_string_key(state);
             if (key == NULL) {
@@ -1200,6 +1492,7 @@ parse_dict(DecoderState *state)
         if (!skip_whitespaces(state, &c)) {
             goto error;
         }
+
         value = decode_json_value(state);
         if (value == NULL) {
             goto error;       
@@ -1444,27 +1737,6 @@ error:
     return NULL;
 }
 
-static inline int
-get_default_value(PyObject *const *args, const Py_ssize_t nargs, PyObject *kwnames, PyObject **default_value)
-{
-    Py_ssize_t nkwargs = kwnames ? PyTuple_GET_SIZE(kwnames) : 0;
-
-    for (Py_ssize_t i = 0; i < nkwargs; i++) {
-        PyObject *name = PyTuple_GET_ITEM(kwnames, i);
-        PyObject *value = args[nargs + i];
-
-        if (PyUnicode_CompareWithASCIIString(name, "default") == 0) {
-            *default_value = value;
-            return 1;
-        }
-        else {
-            PyErr_Format(PyExc_TypeError, "unexpected keyword argument");
-            return -1;
-        }
-    }
-    return 0;
-}
-
 
 static inline PyObject *
 ensure_no_trailing_data(DecoderState *state, PyObject *ret)
@@ -1484,6 +1756,118 @@ ensure_no_trailing_data(DecoderState *state, PyObject *ret)
     return ret;
 }
 
+
+
+
+static inline bool
+get_jsonpath_from_args(JsonPath *path, PyObject *const *args, const Py_ssize_t nattrs)
+{
+    assert(nattrs > 0 && path != NULL && args != NULL);
+
+    PathToken *tokens = PyMem_RawMalloc(sizeof(PathToken) * nattrs);
+    if (tokens == NULL) {
+        PyErr_NoMemory();
+        return false;
+    }
+
+
+    Py_ssize_t i;
+    for (i = 0; i < nattrs; i++) {
+        PyObject *arg = args[i + 1];
+        PathToken *token = &tokens[i];
+        if (PyUnicode_Check(arg)) {
+            token->tp = JS_TOKEN_KEY;
+            token->key.data = NULL; // initalise
+
+            Py_ssize_t length;
+            const char *data = PyUnicode_AsUTF8AndSize(arg, &length);
+            if (data == NULL) {
+                goto error;
+            }
+
+            char *buffer = PyMem_RawMalloc(length);
+            if (buffer == NULL) {
+                goto error;
+            }
+            memcpy(buffer, data, length);
+            token->key.data = buffer;
+            token->key.length = length;
+        }
+        else if (PyLong_Check(arg)){
+            token->tp = JS_TOKEN_INDEX;
+            const Py_ssize_t index = PyLong_AsSsize_t(arg);
+            if (PyErr_Occurred()) {
+                goto error;
+            }
+            token->index = index;
+        }
+        else {
+            PyErr_Format(PyExc_ValueError, "Excpected an int (index) or str (key), got %.200s instead", Py_TYPE(arg)->tp_name);
+            goto error;
+        }
+    }
+
+    path->tokens = tokens;
+    path->curr_index = 0;
+    path->size = nattrs;
+    return true;
+
+error:
+    for (Py_ssize_t j = 0; j < i; j++) {
+        PathToken *token = &tokens[j];
+        if (token->tp == JS_TOKEN_KEY && token->key.data != NULL) {
+            PyMem_RawFree(token->key.data);
+        }
+    }
+    PyMem_RawFree(tokens);
+
+    if (!PyErr_Occurred()) {
+        // avoid supressing ValueError
+        PyErr_NoMemory();
+    }
+    return false;
+}
+
+static inline void
+destroy_json_path(JsonPath *path)
+{
+    if (path == NULL) {
+        return;
+    }
+
+    for (size_t i = 0; i < path->size; i++) {
+        PathToken *token = &path->tokens[i];
+        if (token == NULL) {
+            continue;
+        }
+        if (token->tp == JS_TOKEN_KEY) {
+            PyMem_RawFree(token->key.data);
+        }
+    }
+    PyMem_RawFree(path->tokens);
+}
+
+static inline int
+get_default_value(PyObject *const *args, const Py_ssize_t nargs, PyObject *kwnames, PyObject **default_value)
+{
+    Py_ssize_t nkwargs = kwnames ? PyTuple_GET_SIZE(kwnames) : 0;
+
+    for (Py_ssize_t i = 0; i < nkwargs; i++) {
+        PyObject *name = PyTuple_GET_ITEM(kwnames, i);
+        PyObject *value = args[nargs + i];
+
+        if (PyUnicode_CompareWithASCIIString(name, "default") == 0) {
+            *default_value = value;
+            return 1;
+        }
+        else {
+            PyErr_SetString(PyExc_ValueError, "unexpected keyword argument");
+            return -1;
+        }
+    }
+    return 0;
+}
+
 static PyObject *
 json_decode(PyObject *self, PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
 {
@@ -1501,11 +1885,11 @@ json_decode(PyObject *self, PyObject *const *args, Py_ssize_t nargs, PyObject *k
 
     PyObject *to_decode = args[0];
 
-    const char *json_str = NULL;
+    const char *data = NULL;
     Py_ssize_t length = 0;
     if (PyUnicode_Check(to_decode)) {
-        json_str = PyUnicode_AsUTF8AndSize(to_decode, &length);
-        if (json_str == NULL) {
+        data = PyUnicode_AsUTF8AndSize(to_decode, &length);
+        if (data == NULL) {
             return NULL;
         }
     }
@@ -1514,19 +1898,19 @@ json_decode(PyObject *self, PyObject *const *args, Py_ssize_t nargs, PyObject *k
         if (PyBytes_AsStringAndSize(to_decode, &bytes, &length) < 0) {
             return NULL;
         }
-        json_str = bytes;
+        data = bytes;
     }
     else {
         PyErr_Format(PyExc_TypeError, "Expected a str or bytes, got %.200s instead.", Py_TYPE(to_decode)->tp_name);
         return NULL;    
     }
 
-    const char *end = json_str + length;
-    DecoderState state = {.pos = json_str, .end = end, .path=NULL};
+    const char *end = data + length;
+    DecoderState state = {.pos = data, .end = end, .path=NULL};
     JsonPath path;
 
     if (nargs > 1) {
-        // -1 to exclude json_str
+        // -1 to exclude 'data'
         if (!get_jsonpath_from_args(&path, args, nargs - 1)) {
             return NULL;
         }
@@ -1540,19 +1924,28 @@ json_decode(PyObject *self, PyObject *const *args, Py_ssize_t nargs, PyObject *k
     }
 
 
+    JsonStr *string_buffer = json_str_init();
+    if (string_buffer == NULL) {
+        return NULL;
+    }
+    state.string_buffer = string_buffer;
+
+
     PyObject *ret = NULL;
     if (state.path == NULL) {
         ret = decode_json_value(&state);
+        json_str_destroy(string_buffer);
         if (ret == NULL) {
             return NULL;
         }
         return ensure_no_trailing_data(&state, ret);
     }
 
-
     ret = json_search_path(&state);
-    destroy_json_path(state.path);
 
+    // cleanup
+    destroy_json_path(state.path);
+    json_str_destroy(string_buffer);
 
     if (status == 1 && ret == NULL) {
         // a default value was provided and an error occurred

@@ -2,7 +2,7 @@ from __future__ import annotations
 from typing import Any
 
 
-def json_decode(json_str: str | bytes, /, *attrs: str | int,  default: Any = None) -> Any:
+def json_decode(data: str | bytes, /, *attrs: str | int,  default: Any = None) -> Any:
     """
     Decode a json object into a python object.
 
@@ -12,8 +12,8 @@ def json_decode(json_str: str | bytes, /, *attrs: str | int,  default: Any = Non
 
     Parameters
     -----------
-    json_str: `str` | `bytes`
-        The json object to decode
+    data: `str` | `bytes`
+        The json object to decode.
 
     *attrs: `str` | `int`
         A tuple of string keys/index. For example, you have a json object like so:
@@ -32,8 +32,9 @@ def json_decode(json_str: str | bytes, /, *attrs: str | int,  default: Any = Non
 
     Raises
     -------
+    :exec:`TypeError`
+        - `data` is not a `str` or `bytes`.
     :exec:`ValueError`
-        - `json_str` is not a `str` or `bytes`
         -  Invalid JSON syntax is encountered.
         - `attrs` is not one of `str` or `int` if provided.
     :exec:`IndexError`
